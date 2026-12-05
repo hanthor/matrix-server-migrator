@@ -97,6 +97,31 @@ after restarting the dashboard, inspect the checkpoint rather than expecting
 old run IDs to survive. CLI/TUI/web execution paths and the database must be
 accessible from the host running the migrator.
 
+## Development and tests
+
+The workspace is Rust (edition 2021); build and test it with a stable
+toolchain from the repository root:
+
+```sh
+cargo build
+cargo test
+```
+
+`cargo test` runs the unit tests in `migrator-core` and `migrator-web`. The
+cutover, rehearsal and witness helpers under `scripts/` are Python 3, and
+their tests live in `scripts/tests/` (the suite runs without the third-party
+packages some helpers import at run time, such as `boto3` or `yaml`):
+
+```sh
+python3 -m unittest discover -s scripts/tests
+```
+
+On a fresh clone `test_prepare_pvc_candidate.py` reports three errors
+(`FileNotFoundError` on `artifacts/production-20261006-pvc-fallback-56db7d0/identity.json`).
+That directory is private cutover evidence and is excluded from version
+control (`/artifacts/` in `.gitignore`), so these errors are environmental,
+not regressions. Every other test module runs from a clean checkout.
+
 ## Recovery after cutover
 
 The current `56db7d0` production candidate imports joined rooms. The isolated
