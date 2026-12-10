@@ -116,11 +116,9 @@ packages some helpers import at run time, such as `boto3` or `yaml`):
 python3 -m unittest discover -s scripts/tests
 ```
 
-On a fresh clone `test_prepare_pvc_candidate.py` reports three errors
-(`FileNotFoundError` on `artifacts/production-20261006-pvc-fallback-56db7d0/identity.json`).
-That directory is private cutover evidence and is excluded from version
-control (`/artifacts/` in `.gitignore`), so these errors are environmental,
-not regressions. Every other test module runs from a clean checkout.
+The whole suite runs from a clean checkout. It does not need the private
+`artifacts/` directory, which is excluded from version control in
+`.gitignore`; the `prepare-pvc-candidate` tests build a synthetic pack instead.
 
 ## Recovery after cutover
 
