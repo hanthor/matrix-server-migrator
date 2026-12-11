@@ -118,6 +118,19 @@ struct RunRequest {
     pg_conn: Option<String>,
 }
 
+/// A request-supplied plan must not choose the executable the server runs:
+/// the binary always comes from the server's own configuration.
+fn pin_server_binary(
+    mut plan: Plan,
+    server: Result<Plan, impl ToString>,
+) -> Result<Plan, String> {
+    let server = server.map_err(|err| err.to_string())?;
+    let migrator_core::TargetConfig::SpindleImport { binary: pinned, .. } = server.target;
+    let migrator_core::TargetConfig::SpindleImport { binary, .. } = &mut plan.target;
+    *binary = pinned;
+    Ok(plan)
+}
+
 fn error(status: StatusCode, message: impl ToString) -> (StatusCode, Json<Value>) {
     (status, Json(json!({"error": message.to_string()})))
 }
@@ -138,9 +151,15 @@ async fn run_start(
             "validate-only cannot be combined with dry-run or no-validate",
         );
     }
-    let mut plan = match request.plan.map(Ok).unwrap_or_else(Plan::from_env) {
-        Ok(plan) => plan,
-        Err(err) => return error(StatusCode::BAD_REQUEST, err),
+    let mut plan = match request.plan {
+        Some(plan) => match pin_server_binary(plan, Plan::from_env()) {
+            Ok(plan) => plan,
+            Err(err) => return error(StatusCode::BAD_REQUEST, err),
+        },
+        None => match Plan::from_env() {
+            Ok(plan) => plan,
+            Err(err) => return error(StatusCode::BAD_REQUEST, err),
+        },
     };
     let config = match request
         .spindle_config
@@ -296,6 +315,19 @@ mod tests {
             checkpoint: Some(PathBuf::from("/unused.json")),
             pg_conn: None,
         }
+    }
+
+    #[test]
+    fn request_plan_cannot_choose_the_executable() {
+        let mut requested = migrator_core::reilly_prototype();
+        let migrator_core::TargetConfig::SpindleImport { binary, .. } = &mut requested.target;
+        *binary = "/bin/evil".to_owned();
+        let mut server = migrator_core::reilly_prototype();
+        let migrator_core::TargetConfig::SpindleImport { binary, .. } = &mut server.target;
+        *binary = "/opt/spindle".to_owned();
+        let plan = pin_server_binary(requested, Ok::<_, String>(server)).unwrap();
+        let migrator_core::TargetConfig::SpindleImport { binary, .. } = plan.target;
+        assert_eq!(binary, "/opt/spindle");
     }
 
     #[tokio::test]
