@@ -122,6 +122,18 @@ fn error(status: StatusCode, message: impl ToString) -> (StatusCode, Json<Value>
     (status, Json(json!({"error": message.to_string()})))
 }
 
+/// Use the request's plan but keep the server's own target, which names the
+/// program that gets spawned.
+fn pin_target(supplied: Option<Plan>, trusted: Plan) -> Plan {
+    match supplied {
+        Some(mut plan) => {
+            plan.target = trusted.target;
+            plan
+        }
+        None => trusted,
+    }
+}
+
 async fn run_start(
     State(state): State<AppState>,
     Json(request): Json<RunRequest>,
@@ -138,10 +150,13 @@ async fn run_start(
             "validate-only cannot be combined with dry-run or no-validate",
         );
     }
-    let mut plan = match request.plan.map(Ok).unwrap_or_else(Plan::from_env) {
+    // The executed binary is server configuration. A request may supply the
+    // rest of the plan, but never the target (which names the program to spawn).
+    let trusted = match Plan::from_env() {
         Ok(plan) => plan,
         Err(err) => return error(StatusCode::BAD_REQUEST, err),
     };
+    let mut plan = pin_target(request.plan, trusted);
     let config = match request
         .spindle_config
         .or_else(|| std::env::var_os("MIGRATOR_CONFIG").map(PathBuf::from))
@@ -296,6 +311,18 @@ mod tests {
             checkpoint: Some(PathBuf::from("/unused.json")),
             pg_conn: None,
         }
+    }
+
+    #[test]
+    fn request_plan_cannot_choose_the_executed_binary() {
+        let supplied = request().plan.unwrap();
+        let trusted = migrator_core::reilly_prototype();
+        let migrator_core::TargetConfig::SpindleImport { binary: want, .. } = &trusted.target;
+        let want = want.clone();
+        let plan = pin_target(Some(supplied), trusted);
+        let migrator_core::TargetConfig::SpindleImport { binary, .. } = &plan.target;
+        assert_eq!(*binary, want);
+        assert_ne!(binary, "/bin/true");
     }
 
     #[tokio::test]
