@@ -4,3 +4,4 @@
 *.key
 *.backup
 *.tar.gz
+__pycache__/
