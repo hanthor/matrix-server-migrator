@@ -78,12 +78,27 @@ The TUI uses `1/2/3` for plans/inventory/run, `x` for a dry run, `v` for fresh
 validation, and `q` to quit after the current operation finishes. Inventory
 and execution run in the background so screens remain responsive.
 
-The web dashboard is at `http://127.0.0.1:8471`. Its buttons read inventory,
-start dry runs or fresh validation, and inspect checkpoints. Set
-`MIGRATOR_EXPECTED_ROOMS` to enable saved-checkpoint inspection. The API uses
-the same configured plan and environment; explicit request fields may
-override execution settings. It allows one job at a time, reports importer
-failure accurately, and returns 409 for a concurrent job.
+`migrator-web` prints the dashboard's address, including a one-time token:
+`http://127.0.0.1:8471/#token=...`. Open that exact address. Its buttons read
+inventory, start dry runs or fresh validation, and inspect checkpoints. Set
+`MIGRATOR_EXPECTED_ROOMS` to enable saved-checkpoint inspection. The server
+allows one job at a time, reports importer failure accurately, and returns 409
+for a concurrent job.
+
+The server starts a program, so what it will accept is narrow:
+
+- The executable, plan, Spindle config, checkpoint and database come only from
+  the server's own `MIGRATOR_*` environment. `POST /api/run` accepts
+  `dry_run`, `validate_only` and `no_validate`; any other field is refused
+  with 422.
+- It listens on `127.0.0.1` only, and there is no setting to change that. For
+  remote use, forward the port over SSH.
+- Every `/api` route needs `Authorization: Bearer <token>`. The token is random
+  for each start; set `MIGRATOR_WEB_TOKEN` (32 or more letters and digits) to
+  choose one for scripts. Anyone who can read the server's output can read the
+  token.
+- Requests with a `Host` or `Origin` other than `127.0.0.1:8471` or
+  `localhost:8471` are refused.
 
 - `GET /api/plan`: redacted plan.
 - `GET /api/inventory`: live read-only inventory.
@@ -96,6 +111,29 @@ Run IDs are in-memory dashboard state. Checkpoints and logs remain on disk;
 after restarting the dashboard, inspect the checkpoint rather than expecting
 old run IDs to survive. CLI/TUI/web execution paths and the database must be
 accessible from the host running the migrator.
+
+## Development and tests
+
+The workspace is Rust (edition 2021); build and test it with a stable
+toolchain from the repository root:
+
+```sh
+cargo build
+cargo test
+```
+
+`cargo test` runs the unit tests in `migrator-core` and `migrator-web`. The
+cutover, rehearsal and witness helpers under `scripts/` are Python 3, and
+their tests live in `scripts/tests/` (the suite runs without the third-party
+packages some helpers import at run time, such as `boto3` or `yaml`):
+
+```sh
+python3 -m unittest discover -s scripts/tests
+```
+
+The whole suite runs from a clean checkout. It does not need the private
+`artifacts/` directory, which is excluded from version control in
+`.gitignore`; the `prepare-pvc-candidate` tests build a synthetic pack instead.
 
 ## Recovery after cutover
 
