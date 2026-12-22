@@ -1,10 +1,27 @@
 # Matrix homeserver migrator
 
-A shared migration core, terminal UI, web dashboard, and operator CLI.
-`reilly.asia` is the prototype; JSON plans configure other servers without
-changing either UI. The current connector implements **Synapse PostgreSQL
-to Spindle**. Additional homeserver connectors extend the `Source`/`Target`
-traits, configuration enums, and executor.
+Moves a Matrix homeserver from **Synapse on PostgreSQL to
+[Spindle](https://github.com/tuna-os/spindle)**. It is a shared migration core
+with a terminal UI, a local web dashboard and an operator CLI around Spindle's
+own `import-synapse` command.
+
+## Status: finished
+
+This tool was written for one migration, `reilly.asia`, which moved from
+Synapse to Spindle on 2026-10-08. That job is done, and so is the tool:
+
+- Bugs in the Synapse to Spindle path are still fixed. The
+  [open issues](https://github.com/hanthor/matrix-server-migrator/issues) are
+  the known gaps.
+- No other source or target server is planned. There is no reader or writer for
+  Dendrite, Conduwuit, Tuwunel or any other homeserver.
+- Work on the importer itself belongs in
+  [tuna-os/spindle](https://github.com/tuna-os/spindle/issues).
+
+JSON plans let you point it at another Synapse server, but it has only
+completed a production migration for `reilly.asia`, with Spindle commit
+`26496c9`. It has not been tested with later Spindle versions. Rehearse on a
+copy, and keep the Synapse database until you have checked the result.
 
 Inventory runs in a read-only, repeatable-read transaction. Rooms without
 local joined members are outside the retained scope and listed with reasons.
@@ -137,7 +154,7 @@ The whole suite runs from a clean checkout. It does not need the private
 
 ## Recovery after cutover
 
-The current `56db7d0` production candidate imports joined rooms. The isolated
+The `56db7d0` candidate imports joined rooms. The isolated
 preservation candidate supports departed history only for a fresh target; it
 has not rehearsed the actual departed-room corpus. Do not run the full importer
 against a live server to recover old rooms: even a room filter still imports
@@ -145,7 +162,10 @@ global account, device and encryption data. `--allow-nonempty` is not a safe
 merge mode. Room-only recovery and coalescing are not implemented; see the
 [departed-room recovery design](docs/departed-room-recovery-design.md).
 
-## reilly.asia rehearsal continuation
+## reilly.asia rehearsal (history)
+
+This section describes the rehearsal of 2026-10-06, before the cutover. The
+service it names is no longer needed.
 
 [scripts/finish-reilly-rehearsal.py](scripts/finish-reilly-rehearsal.py)
 continues the handed-off Kubernetes import. It waits for the retry to exit,
@@ -161,7 +181,7 @@ The off-cluster transfer uses verified S3 streaming by default. An explicit
 local transfer requires sufficient host disk headroom. Native backup currently materializes every row in memory;
 the cold archive avoids that allocation for this large corpus.
 
-The running user service is `reilly-rehearsal-finish-head-56db7d0.service`:
+The rehearsal ran as the user service `reilly-rehearsal-finish-head-56db7d0.service`:
 
 ```sh
 systemctl --user status reilly-rehearsal-finish-head-56db7d0
@@ -174,8 +194,8 @@ Hosts without the helper retain a 15-minute fallback. Domain refresh skips
 validation; one explicit original-store validation follows it. Private artifacts
 are excluded from version control. A failure records its phase and reason;
 it never waives a gate or changes production routing. See
-[docs/cutover-reilly-asia.md](docs/cutover-reilly-asia.md) for the remaining
-client, federation, and production cutover work.
+[docs/cutover-reilly-asia.md](docs/cutover-reilly-asia.md) for the client,
+federation and production cutover notes.
 
 Parallel gate work is documented in [docs/client-witness.md](docs/client-witness.md)
 and [docs/federation-drill.md](docs/federation-drill.md). Retained test accounts
