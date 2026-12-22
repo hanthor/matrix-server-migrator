@@ -247,7 +247,7 @@ pub fn read_execution(checkpoint: &Path, returncode: i32) -> Result<Execution> {
                 validation.is_none_or(|value| !value.domains.contains_key(**domain))
                     || (report.preserve_local_history
                         && PRESERVATION_DOMAINS.contains(domain)
-                        && (report.domains.get(**domain).is_none()
+                        && (!report.domains.contains_key(**domain)
                             || validation
                                 .and_then(|value| value.domains.get(**domain))
                                 .is_none_or(|(checked, _)| {

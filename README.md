@@ -78,12 +78,27 @@ The TUI uses `1/2/3` for plans/inventory/run, `x` for a dry run, `v` for fresh
 validation, and `q` to quit after the current operation finishes. Inventory
 and execution run in the background so screens remain responsive.
 
-The web dashboard is at `http://127.0.0.1:8471`. Its buttons read inventory,
-start dry runs or fresh validation, and inspect checkpoints. Set
-`MIGRATOR_EXPECTED_ROOMS` to enable saved-checkpoint inspection. The API uses
-the same configured plan and environment; explicit request fields may
-override execution settings. It allows one job at a time, reports importer
-failure accurately, and returns 409 for a concurrent job.
+`migrator-web` prints the dashboard's address, including a one-time token:
+`http://127.0.0.1:8471/#token=...`. Open that exact address. Its buttons read
+inventory, start dry runs or fresh validation, and inspect checkpoints. Set
+`MIGRATOR_EXPECTED_ROOMS` to enable saved-checkpoint inspection. The server
+allows one job at a time, reports importer failure accurately, and returns 409
+for a concurrent job.
+
+The server starts a program, so what it will accept is narrow:
+
+- The executable, plan, Spindle config, checkpoint and database come only from
+  the server's own `MIGRATOR_*` environment. `POST /api/run` accepts
+  `dry_run`, `validate_only` and `no_validate`; any other field is refused
+  with 422.
+- It listens on `127.0.0.1` only, and there is no setting to change that. For
+  remote use, forward the port over SSH.
+- Every `/api` route needs `Authorization: Bearer <token>`. The token is random
+  for each start; set `MIGRATOR_WEB_TOKEN` (32 or more letters and digits) to
+  choose one for scripts. Anyone who can read the server's output can read the
+  token.
+- Requests with a `Host` or `Origin` other than `127.0.0.1:8471` or
+  `localhost:8471` are refused.
 
 - `GET /api/plan`: redacted plan.
 - `GET /api/inventory`: live read-only inventory.
