@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest import mock
 import urllib.parse
 
 spec = importlib.util.spec_from_file_location(
@@ -15,6 +16,7 @@ prewarm = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(prewarm)
 
 PREFIX = '/_matrix/client/v1/media/download/'
+VERSIONS = '/_matrix/client/versions'
 
 
 class Prewarm(unittest.TestCase):
@@ -25,12 +27,24 @@ class Prewarm(unittest.TestCase):
         (self.root / 'token').write_text('fixture-token\n')
         self.requests = requests = []
         self.statuses = statuses = {}
+        self.probes = probes = []
+        self.release = release = threading.Event()
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
+                if self.path == VERSIONS:
+                    probes.append(self.headers.get('Authorization'))
+                    self.send_response(statuses.get(VERSIONS, 200))
+                    self.send_header('Content-Length', '0')
+                    self.end_headers()
+                    return
                 requests.append((self.path, self.headers.get('Authorization')))
                 origin, media_id = self.path.removeprefix(PREFIX).split('/')
                 status = statuses.get(origin, statuses.get(media_id, 200))
+                if status == 'hang':
+                    release.wait(10)
+                    self.close_connection = True
+                    return
                 self.send_response(status)
                 if status == 302:
                     self.send_header('Location', PREFIX + 'elsewhere.example/redirected')
@@ -47,17 +61,27 @@ class Prewarm(unittest.TestCase):
         self.addCleanup(thread.join)
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
+        self.addCleanup(release.set)
         self.base = f'http://127.0.0.1:{server.server_port}'
 
     def run_tool(self, rows, *extra):
         (self.root / 'media.csv').write_text(''.join(row + '\n' for row in rows))
         output = io.StringIO()
-        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
+        self.errors = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(self.errors):
             code = prewarm.main([
                 str(self.root / 'media.csv'), '--base-url', self.base,
                 '--token-file', str(self.root / 'token'), '--state', str(self.root / 'state'),
                 '--workers', '1', '--delay', '0', *extra])
         return code, json.loads(output.getvalue())
+
+    def rejected(self, rows, *extra):
+        """Run with unusable input; return the error, after checking nothing was sent."""
+        with self.assertRaises(SystemExit) as raised:
+            self.run_tool(rows, *extra)
+        self.assertEqual(raised.exception.code, 2)
+        self.assertEqual(self.requests, [])
+        return self.errors.getvalue()
 
     def media_ids(self):
         return [urllib.parse.unquote(path.rsplit('/', 1)[1]) for path, _ in self.requests]
@@ -121,6 +145,91 @@ class Prewarm(unittest.TestCase):
             with self.subTest(base=base), self.assertRaises(SystemExit):
                 self.base = base
                 self.run_tool(['a.example,one,4'])
+
+    def test_resumes_from_a_damaged_state_file(self):
+        rows = ['a.example,one,4', 'a.example,two,4', 'a.example,three,4']
+        for damage in (b'["a.example", "tw', b'\n', b'\0\0\0', b'\xff\n', b'7\n',
+                       b'["a.example"]\n', b'[["a.example"], "two"]\n'):
+            with self.subTest(damage=damage):
+                self.requests.clear()
+                (self.root / 'state').write_bytes(b'["a.example", "one"]\n' + damage)
+                code, report = self.run_tool(rows)
+                self.assertEqual((code, report['already_warmed']), (0, 1))
+                self.assertEqual(self.media_ids(), ['two', 'three'])
+                # The first new record must not be joined to the partial line.
+                _, report = self.run_tool(rows)
+                self.assertEqual(report['already_warmed'], 3)
+
+    def test_blank_csv_lines_are_ignored(self):
+        code, report = self.run_tool(['a.example,one,4', '', '  ', 'a.example,two,4', ''])
+        self.assertEqual((code, report['selected']), (0, 2))
+        self.assertEqual(self.media_ids(), ['one', 'two'])
+
+    def test_malformed_csv_rows_are_reported_by_line(self):
+        for row in ('a.example,two', 'a.example,two,4,5', 'a.example,two,big', 'a.example,two,-1',
+                    ',two,4', 'a.example,,4', 'media_origin,media_id,media_length'):
+            with self.subTest(row=row):
+                self.assertIn('line 3', self.rejected(['a.example,one,4', '', row]))
+
+    def test_unusable_files_are_reported_without_the_token(self):
+        rows = ['a.example,one,4']
+        self.assertIn('absent', self.rejected(rows, '--token-file', str(self.root / 'absent')))
+        self.assertIn('absent', self.rejected(rows, '--state', str(self.root / 'absent' / 'state')))
+        for token in ('', 'secret\nsecond', 'secr\u00e9t'):
+            with self.subTest(token=token):
+                (self.root / 'token').write_text(token, encoding='utf-8')
+                error = self.rejected(rows)
+                self.assertIn('token', error)
+                self.assertNotIn('secr', error)
+
+    def test_default_size_limit_is_spindles(self):
+        limit = 50 * 1024 * 1024
+        code, report = self.run_tool([f'a.example,fits,{limit}', f'a.example,over,{limit + 1}'])
+        self.assertEqual(self.media_ids(), ['fits'])
+        self.assertEqual((code, report['too_large']), (0, 1))
+
+    def test_files_spindle_finds_too_large_do_not_count_against_the_origin(self):
+        self.statuses.update(big1=413, big2=413)
+        rows = ['a.example,big1,', 'a.example,big2,', 'a.example,one,4']
+        code, report = self.run_tool(rows, '--origin-failures', '1')
+        self.assertEqual((code, report['too_large'], report['failed'], report['warmed']), (0, 2, 0, 1))
+
+    def test_ip_literal_origins_keep_their_brackets(self):
+        self.run_tool(['[2001:db8::1]:8448,one,4', '192.0.2.1:8448,two,4'])
+        self.assertEqual([path for path, _ in self.requests], [
+            PREFIX + '[2001:db8::1]:8448/one', PREFIX + '192.0.2.1:8448/two'])
+
+    def test_failures_of_one_file_do_not_stop_the_run(self):
+        for status in (400, 404, 502, 504, 'hang'):
+            with self.subTest(status=status), mock.patch.object(prewarm, 'TIMEOUT', 0.5):
+                self.requests.clear()
+                self.probes.clear()
+                (self.root / 'state').unlink(missing_ok=True)
+                self.statuses['bad'] = status
+                code, report = self.run_tool(['a.example,bad,4', 'a.example,after,4'])
+                self.assertEqual(self.media_ids(), ['bad', 'after'])
+                self.assertEqual((code, report['failed'], report['warmed']), (0, 1, 1))
+                # Only a possible proxy answer needs the check, which has no token.
+                self.assertEqual(self.probes, [] if status in (400, 404) else [None])
+
+    def test_gateway_failures_stop_the_run_when_spindle_is_down(self):
+        self.statuses[VERSIONS] = 502
+        for status in (502, 504, 'hang'):
+            with self.subTest(status=status), mock.patch.object(prewarm, 'TIMEOUT', 0.5):
+                self.requests.clear()
+                self.statuses['bad'] = status
+                code, report = self.run_tool(['a.example,bad,4', 'b.example,after,4'])
+                self.assertEqual(self.media_ids(), ['bad'])
+                self.assertEqual((code, report['failed']), (2, 0))
+                self.assertIn('versions', report['stopped'])
+
+    def test_unwritable_state_stops_the_run_with_a_report(self):
+        state = mock.Mock()
+        state.write.side_effect = OSError(28, 'No space left on device')
+        counts, stopped = prewarm.prewarm(
+            [('a.example', 'one'), ('a.example', 'two')], state, lambda *row: 'warmed', 1, 0, 10)
+        self.assertEqual(counts['warmed'], 1)
+        self.assertIn('No space left', stopped)
 
 
 if __name__ == '__main__':

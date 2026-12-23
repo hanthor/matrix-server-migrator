@@ -5,7 +5,8 @@ Requests each listed remote file through Spindle's authenticated download
 endpoint, which fetches it from its origin and stores it. Input is a headerless
 CSV of media_origin,media_id,media_length; docs/remote-media.md has the query.
 Exits 0 when the list was worked through (some files may be gone from their
-origin) and 2 when Spindle itself stopped the run. Rerun to resume.
+origin) and 2 when the input was unusable or a problem with Spindle or the state
+file stopped the run. Rerun to resume.
 """
 import argparse
 from collections import Counter
@@ -22,13 +23,20 @@ import urllib.request
 
 # Spindle's answers about one file. Anything else (a rejected token, rate
 # limiting, a storage error) would repeat for every file, so it ends the run.
-FILE_FAILURES = {400, 404, 413, 502, 504}
+FILE_FAILURES = {400, 404}
+# The origin delivered the file, but it is over Spindle's media.max_upload_bytes.
+TOO_LARGE = 413
+# From a proxy in front of Spindle: either one slow file, or Spindle is down.
+GATEWAY_FAILURES = {502, 504}
 # Spindle allows an origin 60 s, then 60 s more on the legacy endpoint.
 TIMEOUT = 150
+CHECK_TIMEOUT = 30
+# Spindle's default media.max_upload_bytes; it does not store larger files.
+MAX_ITEM_BYTES = 50 * 2**20
 
 
 class Stop(Exception):
-    """Spindle, rather than one origin, is not usable."""
+    """The run cannot continue, for a reason that is not about one origin."""
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -60,23 +68,86 @@ def seconds(value):
     return number
 
 
+def read_token(path):
+    token = path.read_text(errors='replace').strip()
+    # http.client would quote a token it cannot send in its error message.
+    if not token or not all('!' <= character <= '~' for character in token):
+        raise ValueError(f'{path}: expected one access token')
+    return token
+
+
+def read_state(path):
+    """Return the warmed files, and how many damaged lines were ignored."""
+    done = set()
+    damaged = 0
+    if path.exists():
+        for line in path.read_bytes().splitlines():
+            if not line.strip():
+                continue
+            try:
+                origin, media_id = json.loads(line)
+                done.add((origin, media_id))
+            except (ValueError, TypeError):  # cut short when a run was killed
+                damaged += 1
+    return done, damaged
+
+
+def open_state(path):
+    """Open for appending whole lines, after ending any partial last line."""
+    # Unbuffered, so that a failed write is not repeated on close.
+    state = path.open('ab', buffering=0)
+    if state.tell() and not path.read_bytes().endswith(b'\n'):
+        state.write(b'\n')
+    return state
+
+
+def read_media(path):
+    """Yield (origin, media ID, length or 0 if unknown) for each CSV row."""
+    with path.open(newline='', encoding='utf-8-sig') as file:
+        reader = csv.reader(file)
+        try:
+            for row in reader:
+                if len(row) < 2 and not ''.join(row).strip():
+                    continue
+                if len(row) != 3 or not row[0] or not row[1] or not (
+                        row[2] == '' or row[2].isdecimal()):
+                    raise ValueError('expected media_origin,media_id,media_length')
+                yield row[0], row[1], int(row[2] or 0)
+        except (ValueError, csv.Error) as error:
+            raise ValueError(f'{path}, line {reader.line_num}: {error}') from None
+
+
+def check_spindle(opener, base, problem):
+    """Stop unless Spindle still answers a request that involves no origin."""
+    path = '/_matrix/client/versions'
+    try:
+        opener.open(base + path, timeout=CHECK_TIMEOUT).close()
+    except (OSError, http.client.HTTPException) as error:
+        raise Stop(f'{problem}, and then {path} failed: {error}') from None
+
+
 def fetch(opener, base, token, origin, media_id):
-    """Return whether Spindle served the file, and therefore now holds it."""
+    """Return 'warmed' if Spindle now holds the file, else 'failed' or 'too_large'."""
     path = '/_matrix/client/v1/media/download/{}/{}'.format(
-        urllib.parse.quote(origin, safe=':'), urllib.parse.quote(media_id, safe=''))
+        urllib.parse.quote(origin, safe=':[]'), urllib.parse.quote(media_id, safe=''))
     request = urllib.request.Request(base + path, headers={'Authorization': 'Bearer ' + token})
     try:
         with opener.open(request, timeout=TIMEOUT) as response:
             while response.read(1 << 16):
                 pass
-        return True
+        return 'warmed'
     except urllib.error.HTTPError as error:
         error.close()
-        if error.code in FILE_FAILURES:
-            return False
-        raise Stop(f'Spindle answered HTTP {error.code}') from None
+        if error.code == TOO_LARGE:
+            return 'too_large'
+        if error.code in GATEWAY_FAILURES:
+            check_spindle(opener, base, f'HTTP {error.code} for a file')
+        elif error.code not in FILE_FAILURES:
+            raise Stop(f'Spindle answered HTTP {error.code}') from None
+        return 'failed'
     except TimeoutError:
-        return False
+        check_spindle(opener, base, 'A file timed out')
+        return 'failed'
     except (OSError, http.client.HTTPException) as error:
         raise Stop(f'Spindle connection failed: {type(error).__name__}') from None
 
@@ -100,21 +171,22 @@ def prewarm(rows, state, fetch_one, workers, delay, origin_failures):
                     counts['origin_skipped'] += 1
                     continue
             try:
-                served = fetch_one(*row)
+                outcome = fetch_one(*row)
             except Stop as error:
                 with lock:
                     reasons.append(str(error))
                 stopping.set()
                 return
             with lock:
-                if served:
-                    counts['warmed'] += 1
-                    failures[row[0]] = 0
-                    state.write(json.dumps(row) + '\n')
-                    state.flush()
-                else:
-                    counts['failed'] += 1
-                    failures[row[0]] += 1
+                counts[outcome] += 1
+                failures[row[0]] = failures[row[0]] + 1 if outcome == 'failed' else 0
+                if outcome == 'warmed':
+                    try:
+                        state.write((json.dumps(row) + '\n').encode())
+                    except OSError as error:
+                        reasons.append(f'cannot write the state file: {error}')
+                        stopping.set()
+                        return
             stopping.wait(delay)
 
     with ThreadPoolExecutor(workers) as pool:
@@ -135,8 +207,8 @@ def main(argv=None):
     parser.add_argument('--token-file', type=Path, required=True, help='file holding an access token')
     parser.add_argument('--state', type=Path, required=True, help='record of warmed files, for resuming')
     parser.add_argument('--limit', type=positive, help='request at most this many files')
-    parser.add_argument('--max-item-bytes', type=positive, default=100 * 2**20,
-                        help='skip larger files (default: 100 MiB)')
+    parser.add_argument('--max-item-bytes', type=positive, default=MAX_ITEM_BYTES,
+                        help='skip larger files (default: 50 MiB)')
     parser.add_argument('--workers', type=positive, default=2)
     parser.add_argument('--delay', type=seconds, default=0.5,
                         help='seconds each worker waits between files (default: 0.5)')
@@ -144,32 +216,35 @@ def main(argv=None):
                         help='skip an origin after this many failures in a row (default: 10)')
     args = parser.parse_args(argv)
 
-    token = args.token_file.read_text().strip()
-    done = set()
-    if args.state.exists():
-        done = {tuple(json.loads(line)) for line in args.state.read_text().splitlines()}
     rows = []
     already = too_large = 0
-    with args.media.open(newline='') as file:
-        for origin, media_id, length in csv.reader(file):
+    try:
+        token = read_token(args.token_file)
+        done, damaged = read_state(args.state)
+        for origin, media_id, length in read_media(args.media):
             if (origin, media_id) in done:
                 already += 1
-            elif length and int(length) > args.max_item_bytes:
+            elif length > args.max_item_bytes:
                 too_large += 1
             else:
                 rows.append((origin, media_id))
+        state_file = open_state(args.state)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+    if damaged:
+        print(f'{args.state}: ignored {damaged} damaged line(s)', file=sys.stderr)
     rows = rows[:args.limit]
 
     # No proxy: the token goes only to the given server.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
-    with args.state.open('a') as state:
+    with state_file as state:
         counts, stopped = prewarm(
             rows, state, lambda *row: fetch(opener, args.base_url, token, *row),
             args.workers, args.delay, args.origin_failures)
     print(json.dumps({
         'selected': len(rows), 'warmed': counts['warmed'], 'failed': counts['failed'],
         'origin_skipped': counts['origin_skipped'], 'already_warmed': already,
-        'too_large': too_large, 'stopped': stopped}, indent=2))
+        'too_large': too_large + counts['too_large'], 'stopped': stopped}, indent=2))
     return 2 if stopped else 0
 
 

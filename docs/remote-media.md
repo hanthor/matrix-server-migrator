@@ -43,7 +43,7 @@ cutover, when Spindle is live and its federation works.
 2. Check that the media store has room. The total size in bytes is:
 
    ```sh
-   python3 -c 'import csv,sys; print(sum(int(r[2] or 0) for r in csv.reader(sys.stdin)))' < remote-media.csv
+   python3 -c 'import csv,sys; print(sum(int(r[2] or 0) for r in csv.reader(sys.stdin) if r))' < remote-media.csv
    ```
 
 3. Put an access token for any local user in a file only you can read, and
@@ -56,19 +56,34 @@ cutover, when Spindle is live and its federation works.
    ```
 
    Run it again to continue, without `--limit` to do the rest. Files already
-   in the state file are not requested again; failed ones are.
+   in the state file are not requested again; failed ones are. It is safe to
+   interrupt a run: a damaged line in the state file is ignored, and at worst
+   that file is requested once more.
 
 It uses two workers, each pausing half a second between files, so that it does
 not crowd out users or flood an origin; change this with `--workers` and
-`--delay`. Files over 100 MiB are skipped (`--max-item-bytes`; keep it at or
-below Spindle's `media.max_upload_bytes`, 50 MiB by default, because it refuses to cache
-larger files). After 10 failures in a row from one origin, the rest of that
-origin's files are skipped for that run (`--origin-failures`).
+`--delay`. Files over 50 MiB are skipped. That is Spindle's default
+`media.max_upload_bytes`, above which it fetches a file but refuses to store it;
+if you changed that setting, set `--max-item-bytes` to the same value. After 10
+failures in a row from one origin, the rest of that origin's files are skipped
+for that run (`--origin-failures`).
 
 The report counts files as `warmed`, `failed` or skipped. Some failures are
-normal, since old media disappears. Exit status 2 means Spindle itself stopped
-the run, for example because the token expired (HTTP 401) or storage failed
-(HTTP 500). Fix the cause named in `stopped` and run it again.
+normal, since old media disappears. If nearly everything failed, check that
+Spindle can reach other servers: it answers 404 for that too, so the script
+cannot tell the difference.
+
+Exit status 2 means the run did not finish. Either an input file was unusable,
+which is reported before anything is requested, or the cause is in `stopped`:
+for example the token expired (HTTP 401), storage failed (HTTP 500) or the state
+file could not be written. Fix it and run the script again.
+
+A reverse proxy in front of Spindle answers 502 or 504 both when Spindle is down
+and when one file takes too long. After either, or a timeout, the script requests
+`/_matrix/client/versions`. If that fails too, the run stops; otherwise only the
+file counts as failed. If many files fail this way while Spindle is up, the
+proxy's timeout is probably shorter than the two minutes a slow origin can take.
+Raise it, or use a `--base-url` that reaches Spindle directly.
 
 The list and state file show which remote media your users have viewed. Keep
 them private and delete them, and the token, when finished.
