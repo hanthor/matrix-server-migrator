@@ -152,6 +152,14 @@ The whole suite runs from a clean checkout. It does not need the private
 `artifacts/` directory, which is excluded from version control in
 `.gitignore`; the `prepare-pvc-candidate` tests build a synthetic pack instead.
 
+## Remote media after cutover
+
+Synapse's cache of other servers' media is not migrated. Spindle fetches each
+file from its origin when it is first requested, so first loads are slower and
+can take up to about two minutes to fail when an origin is dead. An optional
+script fills the cache in the background; see
+[remote media after cutover](docs/remote-media.md).
+
 ## Recovery after cutover
 
 The `56db7d0` candidate imports joined rooms. The isolated
