@@ -57,6 +57,7 @@ cargo run -p migrator-cli -- preview
 cargo run -p migrator-cli -- dry-run
 cargo run -p migrator-cli -- import
 cargo run -p migrator-cli -- validate
+cargo run -p migrator-cli -- recovery-scope
 cargo run -p migrator-cli -- report /var/lib/migrator/report.json 116
 ```
 
@@ -148,6 +149,14 @@ packages some helpers import at run time, such as `boto3` or `yaml`):
 python3 -m unittest discover -s scripts/tests
 ```
 
+One Rust test is ignored by default because it runs the `recovery-scope`
+queries on PostgreSQL. Give it a new, empty database each time:
+
+```sh
+MIGRATOR_TEST_PG_CONN='host=127.0.0.1 user=postgres dbname=scratch' \
+  cargo test -p migrator-core -- --ignored
+```
+
 The whole suite runs from a clean checkout. It does not need the private
 `artifacts/` directory, which is excluded from version control in
 `.gitignore`; the `prepare-pvc-candidate` tests build a synthetic pack instead.
@@ -161,6 +170,22 @@ against a live server to recover old rooms: even a room filter still imports
 global account, device and encryption data. `--allow-nonempty` is not a safe
 merge mode. Room-only recovery and coalescing are not implemented; see the
 [departed-room recovery design](docs/departed-room-recovery-design.md).
+
+`recovery-scope` is the read-only first step. Point `MIGRATOR_PG_CONN` at an
+independently restored copy of the frozen Synapse backup. The command lists
+every room without a joined local member, with its event counts, each local
+user's latest membership and forgotten flag, and a class:
+
+| Class | Meaning |
+| --- | --- |
+| `archived` | Has a timeline and a local departure with room state: a candidate for recovery. |
+| `pending_invite` | Local users were only invited. Evidence, not an invite to restore. |
+| `custody_only` | Departed, but the source has no timeline. |
+| `needs_review` | No local membership, a latest join or knock, or no departure with room state. |
+
+It does not read the target, so `archived` does not mean the target lacks the
+room. `only_rooms` and `preserve_local_history` do not change the list. The
+output names private rooms and users: keep it with the other private evidence.
 
 ## reilly.asia rehearsal (history)
 

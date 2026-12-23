@@ -13,10 +13,13 @@ async fn main() -> Result<()> {
     if command == "help" || command == "--help" {
         println!(
             "migrator-cli plan|inventory|preview|dry-run|import|validate\n\
+            migrator-cli recovery-scope\n\
             migrator-cli report CHECKPOINT EXPECTED_ROOMS\n\
             Set MIGRATOR_PLAN (optional JSON plan), MIGRATOR_BINARY, MIGRATOR_CONFIG,\n\
             MIGRATOR_CHECKPOINT, and MIGRATOR_PG_CONN. Import writes the target store.\n\
-            Report checks saved evidence; validate performs a fresh read-back."
+            Report checks saved evidence; validate performs a fresh read-back.\n\
+            Recovery-scope lists the rooms joined-only selection left behind; it is\n\
+            read-only, and its output names private rooms and users."
         );
         return Ok(());
     }
@@ -38,6 +41,10 @@ async fn main() -> Result<()> {
         "inventory" => println!(
             "{}",
             serde_json::to_string_pretty(&plan.inventory().await?)?
+        ),
+        "recovery-scope" => println!(
+            "{}",
+            serde_json::to_string_pretty(&plan.recovery_scope().await?)?
         ),
         "preview" | "dry-run" | "import" | "validate" => {
             let config =

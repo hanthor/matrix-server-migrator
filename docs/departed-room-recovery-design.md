@@ -1,6 +1,6 @@
 # Departed-room recovery after joined-room cutover
 
-Design only; no recovery command or live coalescing implementation exists. The current cutover remains joined-only. The isolated preservation candidate (`spindle-preservation-candidate`, `9cc6aef`) implements `--preserve-local-history` for a **fresh isolated target**, with synthetic/native PostgreSQL tests; it has not imported the actual departed-room corpus.
+No command that recovers a room, and no live coalescing, exists. `migrator-cli recovery-scope` implements only the read-only source selection: it lists and classifies the rooms that joined-only selection left behind. The `spindle recover-synapse-rooms` commands below are design only and belong in the Spindle repository. The current cutover remains joined-only. The isolated preservation candidate (`spindle-preservation-candidate`, `9cc6aef`) implements `--preserve-local-history` for a **fresh isolated target**, with synthetic/native PostgreSQL tests; it has not imported the actual departed-room corpus.
 
 ## Why the full importer cannot be reused
 
