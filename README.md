@@ -84,6 +84,10 @@ read-back check is present. These are import gates; cutover also needs a
 backup restore, actual signing-key continuity, a client E2EE witness, and
 federation checks.
 
+The gates do not fail on rows the importer skips. See
+[docs/import-skips.md](docs/import-skips.md) for the categories reviewed for
+`reilly.asia` and how to list them for another import.
+
 ## Terminal and web UI
 
 ```sh
