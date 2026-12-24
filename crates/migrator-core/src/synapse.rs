@@ -10,7 +10,7 @@ use crate::{ExcludedScope, Inventory, RoomScope, Source, SourceConfig};
 
 pub struct SynapseSource {
     conn: String,
-    server_name: String,
+    pub(crate) server_name: String,
     media_dir: String,
     preserve_local_history: bool,
 }
@@ -74,6 +74,24 @@ impl SynapseSource {
             server_name.to_owned(),
         )
     }
+
+    pub(crate) async fn connect(&self) -> Result<tokio_postgres::Client> {
+        let password = match std::env::var("SPINDLE_SYNAPSE_PASSWORD") {
+            Ok(value) => Some(value),
+            Err(std::env::VarError::NotPresent) => None,
+            Err(_) => return Err(anyhow!("SPINDLE_SYNAPSE_PASSWORD must be UTF-8")),
+        };
+        let config = source_connection_config(&self.conn, password.as_deref())?;
+        let (client, connection) = config.connect(tokio_postgres::NoTls).await.map_err(|_| {
+            anyhow!("Synapse source connection failed; connection details suppressed")
+        })?;
+        tokio::spawn(async move {
+            if connection.await.is_err() {
+                eprintln!("Synapse source connection closed; connection details suppressed");
+            }
+        });
+        Ok(client)
+    }
 }
 
 impl Source for SynapseSource {
@@ -86,21 +104,7 @@ impl Source for SynapseSource {
     }
 
     async fn inventory(&self) -> Result<Inventory> {
-        let password = match std::env::var("SPINDLE_SYNAPSE_PASSWORD") {
-            Ok(value) => Some(value),
-            Err(std::env::VarError::NotPresent) => None,
-            Err(_) => return Err(anyhow!("SPINDLE_SYNAPSE_PASSWORD must be UTF-8")),
-        };
-        let config = source_connection_config(&self.conn, password.as_deref())?;
-        let (mut client, connection) =
-            config.connect(tokio_postgres::NoTls).await.map_err(|_| {
-                anyhow!("Synapse source connection failed; connection details suppressed")
-            })?;
-        tokio::spawn(async move {
-            if connection.await.is_err() {
-                eprintln!("Synapse source connection closed; connection details suppressed");
-            }
-        });
+        let mut client = self.connect().await?;
         let snapshot = client
             .build_transaction()
             .read_only(true)

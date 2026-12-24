@@ -7,6 +7,7 @@
 
 mod execute;
 mod preset;
+mod recovery;
 mod synapse;
 
 pub use execute::{
@@ -14,6 +15,7 @@ pub use execute::{
     RunOptions,
 };
 pub use preset::reilly_prototype;
+pub use recovery::{LocalMembership, RecoveryClass, RecoveryRoom, RecoveryScope};
 pub use synapse::SynapseSource;
 
 use anyhow::Result;
@@ -133,6 +135,20 @@ impl Plan {
         SynapseSource::new(conn.clone(), server_name.clone(), media_dir.clone())
             .with_preserve_local_history(self.preserve_local_history)
             .inventory()
+            .await
+    }
+
+    /// Rooms the joined-only scope left behind, classified for recovery.
+    /// Covers every such room: `only_rooms` and `preserve_local_history`
+    /// describe the import and do not narrow this list.
+    pub async fn recovery_scope(&self) -> Result<RecoveryScope> {
+        let SourceConfig::SynapsePostgres {
+            conn,
+            server_name,
+            media_dir,
+        } = &self.source;
+        SynapseSource::new(conn.clone(), server_name.clone(), media_dir.clone())
+            .recovery_scope()
             .await
     }
 
