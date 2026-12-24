@@ -140,3 +140,8 @@ After Spindle accepts writes, close fronts and disable/stop target federation,
 retain the written store and backups, and reconcile new events before source
 restoration. Routing reversal alone loses new events. Never automatically
 resume the three Synapse writers or discard the written target.
+
+## After the cutover
+
+[Post-cutover retention and cleanup](post-cutover-retention.md) sets how long
+to keep Synapse, its databases and the S3 captures, and what to retire after.
