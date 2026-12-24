@@ -9,7 +9,7 @@ use anyhow::{anyhow, Result};
 use crate::{ExcludedScope, Inventory, RoomScope, Source, SourceConfig};
 
 pub struct SynapseSource {
-    conn: String,
+    pub(crate) conn: String,
     pub(crate) server_name: String,
     media_dir: String,
     preserve_local_history: bool,
@@ -176,7 +176,8 @@ pub(crate) fn source_connection_config(
     Ok(config)
 }
 
-/// An executable's argv must never carry a connection-string password.
+/// Neither an executable's argv nor a written file may carry a
+/// connection-string password.
 pub(crate) fn reject_inline_password(conn: &str) -> Result<()> {
     let config = source_connection_config(conn, None)?;
     if config.get_password().is_some() {

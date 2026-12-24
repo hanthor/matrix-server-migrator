@@ -14,12 +14,19 @@ async fn main() -> Result<()> {
         println!(
             "migrator-cli plan|inventory|preview|dry-run|import|validate\n\
             migrator-cli recovery-scope\n\
+            migrator-cli recovery-handoff NEW_DIRECTORY\n\
             migrator-cli report CHECKPOINT EXPECTED_ROOMS\n\
             Set MIGRATOR_PLAN (optional JSON plan), MIGRATOR_BINARY, MIGRATOR_CONFIG,\n\
             MIGRATOR_CHECKPOINT, and MIGRATOR_PG_CONN. Import writes the target store.\n\
             Report checks saved evidence; validate performs a fresh read-back.\n\
             Recovery-scope lists the rooms joined-only selection left behind; it is\n\
-            read-only, and its output names private rooms and users."
+            read-only, and its output names private rooms and users.\n\
+            Recovery-handoff writes that scope and the two input files of\n\
+            `spindle recover-synapse-rooms plan` to a new private directory. It is\n\
+            read-only on the source and recovers no room. Set\n\
+            MIGRATOR_EXPECTED_STREAM_HIGH_WATER to stream_high_water from the frozen\n\
+            capture's source_high_water marker, and any database password in\n\
+            SPINDLE_SYNAPSE_PASSWORD."
         );
         return Ok(());
     }
@@ -30,6 +37,22 @@ async fn main() -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&execution)?);
         check_execution_mode(&execution, &Plan::from_env()?)?;
         return check_gates(&execution, expected);
+    }
+    if command == "recovery-handoff" {
+        anyhow::ensure!(args.len() == 2, "usage: recovery-handoff NEW_DIRECTORY");
+        let expected = std::env::var("MIGRATOR_EXPECTED_STREAM_HIGH_WATER")
+            .ok()
+            .and_then(|value| value.parse::<i64>().ok())
+            .context(
+                "set MIGRATOR_EXPECTED_STREAM_HIGH_WATER to the integer stream_high_water \
+                 from the frozen capture's source_high_water marker",
+            )?;
+        let counts = Plan::from_env()?
+            .recovery_handoff(&PathBuf::from(&args[1]), expected)
+            .await?;
+        println!("{}", serde_json::to_string_pretty(&counts)?);
+        eprintln!("The files name private rooms and users: keep them with the private evidence.");
+        return Ok(());
     }
     anyhow::ensure!(
         args.len() == 1,

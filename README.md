@@ -58,6 +58,7 @@ cargo run -p migrator-cli -- dry-run
 cargo run -p migrator-cli -- import
 cargo run -p migrator-cli -- validate
 cargo run -p migrator-cli -- recovery-scope
+cargo run -p migrator-cli -- recovery-handoff /private/recovery-handoff
 cargo run -p migrator-cli -- report /var/lib/migrator/report.json 116
 ```
 
@@ -153,8 +154,8 @@ packages some helpers import at run time, such as `boto3` or `yaml`):
 python3 -m unittest discover -s scripts/tests
 ```
 
-One Rust test is ignored by default because it runs the `recovery-scope`
-queries on PostgreSQL. Give it a new, empty database each time:
+One Rust test is ignored by default because it runs the `recovery-scope` and
+`recovery-handoff` queries on PostgreSQL. Give it a new, empty database each time:
 
 ```sh
 MIGRATOR_TEST_PG_CONN='host=127.0.0.1 user=postgres dbname=scratch' \
@@ -180,8 +181,12 @@ preservation candidate supports departed history only for a fresh target; it
 has not rehearsed the actual departed-room corpus. Do not run the full importer
 against a live server to recover old rooms: even a room filter still imports
 global account, device and encryption data. `--allow-nonempty` is not a safe
-merge mode. Room-only recovery and coalescing are not implemented; see the
-[departed-room recovery design](docs/departed-room-recovery-design.md).
+merge mode.
+
+No real departed room has been recovered. Spindle can plan a room-only recovery
+with `spindle recover-synapse-rooms plan`, in a build with the `synapse-import`
+feature. Applying or validating a plan, and coalescing, are not implemented; see
+the [departed-room recovery design](docs/departed-room-recovery-design.md).
 
 `recovery-scope` is the read-only first step. Point `MIGRATOR_PG_CONN` at an
 independently restored copy of the frozen Synapse backup. The command lists
@@ -198,6 +203,23 @@ user's latest membership and forgotten flag, and a class:
 It does not read the target, so `archived` does not mean the target lacks the
 room. `only_rooms` and `preserve_local_history` do not change the list. The
 output names private rooms and users: keep it with the other private evidence.
+
+`recovery-handoff NEW_DIRECTORY` reads the same source and writes the planner's
+input to a new private directory: `source.json`, `rooms.txt` with the rooms of
+every class, and the full scope as `scope.json`. It is read-only on the source.
+Set `MIGRATOR_EXPECTED_STREAM_HIGH_WATER` to `stream_high_water` from the frozen
+capture's `source_high_water` marker; the command writes nothing if the database
+differs. The connection string goes into `source.json`, so an inline password is
+refused: use `SPINDLE_SYNAPSE_PASSWORD`. Then run:
+
+```sh
+spindle recover-synapse-rooms plan /private/recovery-handoff/source.json \
+  --rooms /private/recovery-handoff/rooms.txt --output /private/recovery-bundle
+```
+
+Spindle classifies the rooms again by replaying them. Its counts can differ from
+the table above, and its class is the one that counts for recovery. See
+[from the frozen source to a plan](docs/departed-room-recovery-design.md#from-the-frozen-source-to-a-plan).
 
 ## reilly.asia rehearsal (history)
 

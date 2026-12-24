@@ -1,6 +1,12 @@
 # Departed-room recovery after joined-room cutover
 
-No command that recovers a room, and no live coalescing, exists. `migrator-cli recovery-scope` implements only the read-only source selection: it lists and classifies the rooms that joined-only selection left behind. The `spindle recover-synapse-rooms` commands below are design only and belong in the Spindle repository. The current cutover remains joined-only. The isolated preservation candidate (`spindle-preservation-candidate`, `9cc6aef`) implements `--preserve-local-history` for a **fresh isolated target**, with synthetic/native PostgreSQL tests; it has not imported the actual departed-room corpus.
+No real departed room has been recovered. Only the read-only steps exist:
+
+- `migrator-cli recovery-scope` lists and classifies the rooms that joined-only selection left behind.
+- `migrator-cli recovery-handoff` writes that list and the planner's input files from the verified frozen source.
+- `spindle recover-synapse-rooms plan` ([tuna-os/spindle#1307](https://github.com/tuna-os/spindle/pull/1307)) replays the rooms into a private bundle. It needs a Spindle build with the `synapse-import` feature.
+
+`apply`, `validate` and coalescing do not exist. They belong in the Spindle repository, and what this document says about them is design only. The current cutover remains joined-only. The isolated preservation candidate (`spindle-preservation-candidate`, `9cc6aef`) implements `--preserve-local-history` for a **fresh isolated target**, with synthetic/native PostgreSQL tests; it has not imported the actual departed-room corpus.
 
 ## Why the full importer cannot be reused
 
@@ -10,10 +16,15 @@ The general migrator currently invokes this full backend and certifies its full-
 
 ## Smallest useful API
 
-Proposed, unimplemented commands:
+Implemented in Spindle, read-only:
 
 ```
 spindle recover-synapse-rooms plan SOURCE_MANIFEST --rooms FILE --output PRIVATE_BUNDLE
+```
+
+Proposed, unimplemented:
+
+```
 spindle recover-synapse-rooms apply CONFIG PRIVATE_BUNDLE --checkpoint PRIVATE_REPORT
 spindle recover-synapse-rooms validate CONFIG PRIVATE_BUNDLE --checkpoint PRIVATE_REPORT
 ```
@@ -23,6 +34,35 @@ Planning/replay happens in an isolated temporary store while production runs. Th
 Extract reusable room discovery, class reconstruction, replay, signature/body checks, custody, and room validation from the existing backend. Construct a narrow room target rather than `full::Target`; never call `full::run` or global phase methods. Verify the local signing public identity read-only, without replacing the live seed. Referenced local users must already exist; missing/deactivated users receive explicit per-user findings, not account creation or reactivation.
 
 The initial operation installs only **absent rooms**. Existing rooms are classified and reported, not forcibly replayed. This delivers useful departed history before implementing general coalescing.
+
+## From the frozen source to a plan
+
+1. Restore the frozen capture independently and verify it; see [source restore](source-restore.md).
+2. Point the migrator at that restored copy and write the handoff:
+
+   ```sh
+   export MIGRATOR_PG_CONN='host=127.0.0.1 user=postgres dbname=synapse'  # the restored copy, no password
+   export MIGRATOR_SERVER_NAME=reilly.asia
+   export SPINDLE_SYNAPSE_PASSWORD=...   # only if the copy needs one
+   # stream_high_water from source_high_water in the capture's CAPTURE-COMPLETE.json
+   export MIGRATOR_EXPECTED_STREAM_HIGH_WATER=...
+   migrator-cli recovery-handoff /private/recovery-handoff
+   ```
+
+3. Plan with a Spindle build that has the `synapse-import` feature:
+
+   ```sh
+   spindle recover-synapse-rooms plan /private/recovery-handoff/source.json \
+     --rooms /private/recovery-handoff/rooms.txt --output /private/recovery-bundle
+   ```
+
+The sequence stops there: nothing can apply the bundle yet.
+
+`recovery-handoff` creates the directory with mode 0700 and refuses an existing path. Its files have mode 0600: `scope.json` (the `recovery-scope` output), `rooms.txt` (the departed rooms of every class) and `source.json` (the source manifest). They name private rooms and users. It never writes a password: an inline one in the connection string is refused.
+
+**What identifies the source.** The frozen capture is a `pg_dump` custom archive restored with `pg_restore`. The manifest's `system_identifier` therefore identifies the cluster holding the restored copy, not the original one, and it changes with each new cluster. After restoring into another cluster, write a new handoff. The capture markers, not this value, prove that the source is the frozen one: the restore verifier checks all of them, and `recovery-handoff` rechecks only the stream high-water mark. It writes nothing if that differs.
+
+**Counts can differ.** Both tools use the same class names with slightly different rules: the migrator classifies from metadata, while Spindle replays the room. Spindle's class is the one that counts for recovery.
 
 ## Source identity and durable idempotency
 

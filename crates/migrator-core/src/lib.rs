@@ -6,6 +6,7 @@
 //! touches a network; connectors implement the traits.
 
 mod execute;
+mod handoff;
 mod preset;
 mod recovery;
 mod synapse;
@@ -149,6 +150,24 @@ impl Plan {
         } = &self.source;
         SynapseSource::new(conn.clone(), server_name.clone(), media_dir.clone())
             .recovery_scope()
+            .await
+    }
+
+    /// Write the private input files for Spindle's recovery planner into a new
+    /// directory. `expected_high_water` comes from the frozen capture's
+    /// marker; any other database is refused.
+    pub async fn recovery_handoff(
+        &self,
+        directory: &std::path::Path,
+        expected_high_water: i64,
+    ) -> Result<std::collections::BTreeMap<RecoveryClass, usize>> {
+        let SourceConfig::SynapsePostgres {
+            conn,
+            server_name,
+            media_dir,
+        } = &self.source;
+        SynapseSource::new(conn.clone(), server_name.clone(), media_dir.clone())
+            .recovery_handoff(directory, expected_high_water)
             .await
     }
 
