@@ -80,7 +80,7 @@ PVCs use `local-path` storage, so deleting one is expected to delete its data.
 | Source-media exporter | Pod `ess/ess-spindle-source-media-export`. Not its PVC, `synapse-media-preseed` | `"${k[@]}" -n ess get pod ess-spindle-source-media-export` | No capture is running |
 | Uploader pod | In `postgres`: Pods `spindle-cutover-stream-upload` and `-v2`, ConfigMaps `spindle-cutover-stream-script` and `-v2`. Not the Secret `postgres-backup-s3`, which the backups use | `"${k[@]}" -n postgres get pod,cm \| grep spindle-cutover-stream` | No upload is running |
 | Cold restore PVCs | In `ess`: PVCs `ess-spindle-cold-restore` and `ess-spindle-cold-source-media`, Pods `ess-spindle-cold-restore` and `ess-spindle-cold-export` | `"${k[@]}" -n ess get pod,pvc -l spindle.tunaos.org/role=cold-target-proof` | The S3 cold target archive is present |
-| node12 restore PG | In `spindle-rehearsal`: Pod, PVC and NetworkPolicy `source-backup-restore-pg16-node12` | `"${k[@]}" -n spindle-rehearsal get pod,pvc,networkpolicy source-backup-restore-pg16-node12` | The restore proof is saved, and `recovery-scope` no longer needs this copy |
+| node12 restore PG | In `spindle-rehearsal`: Pod, PVC and NetworkPolicy `source-backup-restore-pg16-node12` | `"${k[@]}" -n spindle-rehearsal get pod,pvc,networkpolicy source-backup-restore-pg16-node12` | The restore proof is saved, the [recovery plan](departed-room-recovery-design.md#from-the-frozen-source-to-a-plan) has been made from this copy, and the recovery is finished or dropped |
 | Rehearsal namespace | Everything left in `spindle-rehearsal` | `"${k[@]}" -n spindle-rehearsal get all,pvc,cm,secret,networkpolicy` | Both conditions below are met |
 
 Retire the rehearsal namespace last. It holds more than the rehearsal:

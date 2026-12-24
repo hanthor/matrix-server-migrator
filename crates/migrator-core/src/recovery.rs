@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use tokio_postgres::{Client, IsolationLevel, Transaction};
 
 use crate::SynapseSource;
 
@@ -115,17 +116,52 @@ SELECT latest.room_id, latest.user_id, latest.membership, latest.event_id,
  WHERE right(latest.user_id, length($1) + 1) = ':' || $1
  ORDER BY latest.room_id, latest.user_id";
 
+/// Which database a scope was read from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SourceIdentity {
+    /// Identifies the PostgreSQL cluster, so a restored copy has its own.
+    pub(crate) system_identifier: String,
+    /// `None` when the source holds no events.
+    pub(crate) max_stream_ordering: Option<i64>,
+}
+
+const IDENTITY_SQL: &str = "
+SELECT (SELECT system_identifier::text FROM pg_control_system()),
+       (SELECT max(stream_ordering) FROM events)";
+
+async fn read_only_snapshot(client: &mut Client) -> Result<Transaction<'_>> {
+    Ok(client
+        .build_transaction()
+        .read_only(true)
+        .isolation_level(IsolationLevel::RepeatableRead)
+        .start()
+        .await?)
+}
+
 impl SynapseSource {
     /// Classify every room that joined-only selection leaves behind, from one
     /// read-only snapshot.
     pub async fn recovery_scope(&self) -> Result<RecoveryScope> {
         let mut client = self.connect().await?;
-        let snapshot = client
-            .build_transaction()
-            .read_only(true)
-            .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
-            .start()
-            .await?;
+        let snapshot = read_only_snapshot(&mut client).await?;
+        self.read_scope(&snapshot).await
+    }
+
+    /// The same scope, with the identity of the database in the same snapshot.
+    pub(crate) async fn identified_recovery_scope(
+        &self,
+    ) -> Result<(RecoveryScope, SourceIdentity)> {
+        let mut client = self.connect().await?;
+        let snapshot = read_only_snapshot(&mut client).await?;
+        let row = snapshot.query_one(IDENTITY_SQL, &[]).await?;
+        let identity = SourceIdentity {
+            system_identifier: row.get(0),
+            max_stream_ordering: row.get(1),
+        };
+        Ok((self.read_scope(&snapshot).await?, identity))
+    }
+
+    async fn read_scope(&self, snapshot: &Transaction<'_>) -> Result<RecoveryScope> {
         let mut memberships: BTreeMap<String, Vec<LocalMembership>> = BTreeMap::new();
         for row in snapshot
             .query(MEMBERSHIPS_SQL, &[&self.server_name])
@@ -168,7 +204,6 @@ impl SynapseSource {
                 local_memberships,
             });
         }
-        snapshot.commit().await?;
         anyhow::ensure!(
             memberships.is_empty(),
             "{} rooms have a local membership but no row in the source rooms table",
@@ -283,6 +318,32 @@ mod tests {
         assert!(archived[0].forgotten && archived[0].has_state);
         let json = serde_json::to_value(&scope).unwrap();
         assert_eq!(json["class_counts"]["needs_review"], 2);
+
+        let (identified, identity) = source.identified_recovery_scope().await.unwrap();
+        assert_eq!(serde_json::to_value(&identified).unwrap(), json);
+        assert_eq!(identity.max_stream_ordering, Some(42));
+        let control: String = client
+            .query_one(
+                "SELECT system_identifier::text FROM pg_control_system()",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(identity.system_identifier, control);
+
+        let directory =
+            std::env::temp_dir().join(format!("migrator-handoff-pg-{}", std::process::id()));
+        let error = source.recovery_handoff(&directory, 41).await.unwrap_err();
+        assert!(error.to_string().contains("not the frozen source"));
+        assert!(!directory.exists());
+        let counts = source.recovery_handoff(&directory, 42).await.unwrap();
+        assert_eq!(counts, scope.class_counts);
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(directory.join("source.json")).unwrap()).unwrap();
+        assert_eq!(manifest["system_identifier"], control);
+        assert_eq!(manifest["max_stream_ordering"], 42);
+        std::fs::remove_dir_all(&directory).unwrap();
 
         client
             .execute(

@@ -2,7 +2,7 @@
 -- per kind of evidence. Run only on a disposable, empty database.
 CREATE TABLE rooms (room_id text PRIMARY KEY, room_version text);
 CREATE TABLE events (event_id text PRIMARY KEY, room_id text NOT NULL,
-  outlier boolean NOT NULL, rejection_reason text);
+  outlier boolean NOT NULL, rejection_reason text, stream_ordering bigint NOT NULL);
 CREATE TABLE room_memberships (event_id text PRIMARY KEY, membership text NOT NULL,
   forgotten integer DEFAULT 0);
 CREATE TABLE current_state_events (event_id text PRIMARY KEY, room_id text NOT NULL,
@@ -13,16 +13,17 @@ CREATE TABLE event_to_state_groups (event_id text PRIMARY KEY, state_group bigin
 
 INSERT INTO rooms VALUES ('!archived', '11'), ('!invited', NULL), ('!joined', '10'),
   ('!nobody', '10'), ('!outlier', '10'), ('!rejected', '10');
+-- Backfilled events are negative, and an outlier can hold the high-water mark.
 INSERT INTO events VALUES
-  ('$arch-msg', '!archived', false, NULL),
-  ('$arch-leave', '!archived', false, NULL),
-  ('$arch-auth', '!archived', true, NULL),
-  ('$arch-bad', '!archived', false, 'auth_error'),
-  ('$invite', '!invited', true, NULL),
-  ('$join', '!joined', false, NULL),
-  ('$out-leave', '!outlier', true, NULL),
-  ('$rej-msg', '!rejected', false, NULL),
-  ('$rej-leave', '!rejected', false, 'auth_error');
+  ('$arch-msg', '!archived', false, NULL, 11),
+  ('$arch-leave', '!archived', false, NULL, 12),
+  ('$arch-auth', '!archived', true, NULL, -3),
+  ('$arch-bad', '!archived', false, 'auth_error', 13),
+  ('$invite', '!invited', true, NULL, 14),
+  ('$join', '!joined', false, NULL, 15),
+  ('$out-leave', '!outlier', true, NULL, 42),
+  ('$rej-msg', '!rejected', false, NULL, 16),
+  ('$rej-leave', '!rejected', false, 'auth_error', 17);
 INSERT INTO room_memberships VALUES ('$arch-leave', 'leave', 1), ('$invite', 'invite', 0),
   ('$join', 'join', 0), ('$out-leave', 'leave', NULL), ('$rej-leave', 'leave', 0),
   ('$remote-join', 'join', 0);
