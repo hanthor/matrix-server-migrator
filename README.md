@@ -222,7 +222,8 @@ spindle recover-synapse-rooms plan /private/recovery-handoff/source.json \
 
 Then rehearse and apply as in the
 [runbook](docs/departed-room-recovery-runbook.md). `apply` reads the restored
-source again, so keep that copy.
+source again, so keep that copy and see
+[where `apply` runs](docs/departed-room-recovery-runbook.md#where-apply-runs).
 
 Spindle classifies the rooms again by replaying them. Its counts can differ from
 the table above, and its class is the one that counts for recovery. See
