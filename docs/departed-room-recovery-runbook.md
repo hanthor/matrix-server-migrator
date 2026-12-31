@@ -33,12 +33,25 @@ the server's signing key. So do a store restored from it and any copy of
 either. Restrict access to all of them, wherever they are kept. Run
 `umask 077` in each shell that writes one.
 
+## Who runs each command
+
+Run every `spindle` command that opens a store (`backup`, `restore`, `apply`
+and `verify-media`) as the user that store's server runs as, on the rehearsal
+copy and on the real target. These commands write to the store, and files made
+by another user can stop the server from starting. Copy media as that user too,
+or preserve its ownership.
+
+The handoff, bundle and backups are readable only by the user who made them.
+Before another user's command reads one, give that user ownership of it (for
+the handoff, the directory and its files) and keep the modes. Reports and new
+backups need a directory that the command's user can write.
+
 ## Where `apply` runs
 
 `apply` opens the target store and connects to the restored source itself, so
 it runs where it can do both (steps 4 and 6). There:
 
-- Run it as the user the Spindle server runs as.
+- Run it as [the store's server user](#who-runs-each-command).
 - The `postgres` connection string in `source.json` must reach the restored
   source from there. The connection does not use TLS, so keep it on a private
   path. If another string is needed, change `postgres` in a private copy of
@@ -204,6 +217,11 @@ see part of a room as its members. Run the same command again.
 | `conflict` | Not installed, for the reason in the report. |
 | `not_archived` | The bundle has another class for the room. |
 | `pending` | The run stopped before the room was complete. Do not start the server. |
+
+A completed run also prints `local users without an account=... deactivated=...`,
+and the report names them for each room (`missing_users` and
+`deactivated_users`). These users do not stop a room from being installed, and
+`apply` does not create or reactivate an account. Read both before going on.
 
 Explain every `conflict` before going on. A room left unfinished and then
 changed by a running server is also a `conflict`; recovering it means a
