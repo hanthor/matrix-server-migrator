@@ -183,10 +183,13 @@ against a live server to recover old rooms: even a room filter still imports
 global account, device and encryption data. `--allow-nonempty` is not a safe
 merge mode.
 
-No real departed room has been recovered. Spindle can plan a room-only recovery
-with `spindle recover-synapse-rooms plan`, in a build with the `synapse-import`
-feature. Applying or validating a plan, and coalescing, are not implemented; see
-the [departed-room recovery design](docs/departed-room-recovery-design.md).
+No real departed room has been recovered. In a build with the `synapse-import`
+feature, `spindle recover-synapse-rooms plan` records a room-only recovery and
+`apply` installs the archived rooms the target lacks, with the server stopped.
+Validating a plan and coalescing are not implemented. Follow the
+[departed-room recovery runbook](docs/departed-room-recovery-runbook.md), which
+rehearses on a copy first; the
+[design](docs/departed-room-recovery-design.md) explains the limits.
 
 `recovery-scope` is the read-only first step. Point `MIGRATOR_PG_CONN` at an
 independently restored copy of the frozen Synapse backup. The command lists
@@ -216,6 +219,11 @@ refused: use `SPINDLE_SYNAPSE_PASSWORD`. Then run:
 spindle recover-synapse-rooms plan /private/recovery-handoff/source.json \
   --rooms /private/recovery-handoff/rooms.txt --output /private/recovery-bundle
 ```
+
+Then rehearse and apply as in the
+[runbook](docs/departed-room-recovery-runbook.md). `apply` reads the restored
+source again, so keep that copy and see
+[where `apply` runs](docs/departed-room-recovery-runbook.md#where-apply-runs).
 
 Spindle classifies the rooms again by replaying them. Its counts can differ from
 the table above, and its class is the one that counts for recovery. See
