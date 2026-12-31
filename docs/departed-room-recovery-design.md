@@ -1,12 +1,13 @@
 # Departed-room recovery after joined-room cutover
 
-No real departed room has been recovered. Only the read-only steps exist:
+No real departed room has been recovered. These steps exist:
 
 - `migrator-cli recovery-scope` lists and classifies the rooms that joined-only selection left behind.
 - `migrator-cli recovery-handoff` writes that list and the planner's input files from the verified frozen source.
-- `spindle recover-synapse-rooms plan` ([tuna-os/spindle#1307](https://github.com/tuna-os/spindle/pull/1307)) replays the rooms into a private bundle. It needs a Spindle build with the `synapse-import` feature.
+- `spindle recover-synapse-rooms plan` ([tuna-os/spindle#1307](https://github.com/tuna-os/spindle/pull/1307)) replays the rooms into a private bundle.
+- `spindle recover-synapse-rooms apply` ([tuna-os/spindle#1312](https://github.com/tuna-os/spindle/pull/1312)) installs the absent archived rooms of that bundle, with the server stopped.
 
-`apply`, `validate` and coalescing do not exist. They belong in the Spindle repository, and what this document says about them is design only. The current cutover remains joined-only. The isolated preservation candidate (`spindle-preservation-candidate`, `9cc6aef`) implements `--preserve-local-history` for a **fresh isolated target**, with synthetic/native PostgreSQL tests; it has not imported the actual departed-room corpus.
+Both Spindle commands need the `synapse-import` feature. Operators follow the [runbook](departed-room-recovery-runbook.md). `validate` and coalescing do not exist; what this document says about them is design only. The current cutover remains joined-only. The isolated preservation candidate (`spindle-preservation-candidate`, `9cc6aef`) implements `--preserve-local-history` for a **fresh isolated target**, with synthetic/native PostgreSQL tests; it has not imported the actual departed-room corpus.
 
 ## Why the full importer cannot be reused
 
@@ -16,20 +17,20 @@ The general migrator currently invokes this full backend and certifies its full-
 
 ## Smallest useful API
 
-Implemented in Spindle, read-only:
+Implemented in Spindle:
 
 ```
 spindle recover-synapse-rooms plan SOURCE_MANIFEST --rooms FILE --output PRIVATE_BUNDLE
+spindle recover-synapse-rooms apply CONFIG PRIVATE_BUNDLE --source SOURCE_MANIFEST --checkpoint PRIVATE_REPORT
 ```
 
 Proposed, unimplemented:
 
 ```
-spindle recover-synapse-rooms apply CONFIG PRIVATE_BUNDLE --checkpoint PRIVATE_REPORT
 spindle recover-synapse-rooms validate CONFIG PRIVATE_BUNDLE --checkpoint PRIVATE_REPORT
 ```
 
-Planning/replay happens in an isolated temporary store while production runs. The initial apply implementation requires the target runtime stopped and exclusive store ownership. A second process must never open/write the live Fjall store. A future online endpoint would require integration into the running server's room locks, stream allocator, caches, and recovery transaction journal; that is additional work.
+`plan` replays in an isolated temporary store and can run while production runs. `apply` requires the target runtime stopped and exclusive store ownership. A second process must never open/write the live Fjall store. A future online endpoint would require integration into the running server's room locks, stream allocator, caches, and recovery transaction journal; that is additional work.
 
 Extract reusable room discovery, class reconstruction, replay, signature/body checks, custody, and room validation from the existing backend. Construct a narrow room target rather than `full::Target`; never call `full::run` or global phase methods. Verify the local signing public identity read-only, without replacing the live seed. Referenced local users must already exist; missing/deactivated users receive explicit per-user findings, not account creation or reactivation.
 
@@ -56,7 +57,7 @@ The initial operation installs only **absent rooms**. Existing rooms are classif
      --rooms /private/recovery-handoff/rooms.txt --output /private/recovery-bundle
    ```
 
-The sequence stops there: nothing can apply the bundle yet.
+Rehearsal and `apply` follow in the [runbook](departed-room-recovery-runbook.md).
 
 `recovery-handoff` creates the directory with mode 0700 and refuses an existing path. Its files have mode 0600: `scope.json` (the `recovery-scope` output), `rooms.txt` (the departed rooms of every class) and `source.json` (the source manifest). They name private rooms and users. It never writes a password: an inline one in the connection string is refused.
 
@@ -66,13 +67,11 @@ The sequence stops there: nothing can apply the bundle yet.
 
 ## Source identity and durable idempotency
 
-Use the preserved frozen cutover source, independently restored read-only, with its fully verified capture/marker hashes. Record server name, capture identity, source schema/backend versions, room version/create event, class, raw event counts, event/body digests, historical rejection decisions, archive state heads, and exact latest local membership/forgotten ledger. Bundle/report IDs and event IDs are private evidence. Planning failures do not change the target.
+Use the preserved frozen cutover source, independently restored, with its fully verified capture/marker hashes. The bundle records each room's version, create event, class, event counts and digests, rejected events with reasons, and local membership rows with forgotten flags; for archived rooms also the archive heads. It holds no room history, so `apply` reads the restored source again. A different restore is accepted when its own manifest matches it and its largest stream ordering, server name and per-room evidence match the bundle. Bundle, report and event IDs are private evidence. Planning failures do not change the target.
 
-Bind each recovery to the target store identity and a pre-apply target fingerprint, then recheck under exclusive ownership. Inspect room log/meta, pending invitations, user-room membership/history/forgotten records, and event ownership; absence of `RoomMeta` alone is insufficient. Existing account data remains untouched. Event IDs already owned by another room fail. Conflicting PDU bodies or rejection decisions fail; legitimate redacted-copy differences require explicit version-aware validation rather than overwriting either copy.
+`apply` makes two passes: the first checks every room and writes nothing to the target; the second installs one room at a time, allocating the target's own stream positions. A target with an invite, knock, membership, forgotten mark or other rows for the room, or holding one of its events under another room, is not overwritten. Existing account data remains untouched.
 
-Maintain a durable per-room recovery journal keyed by source/bundle identity, with staged/applying/complete states and batch progress. Sync target data before recording completion; a filesystem report is secondary evidence. Restart uses the identical bundle and verifies prior writes. Completed recovery is a no-op even if the room subsequently changes on target; it must not restore an old head or membership again. A changed source/bundle requires a new reviewed plan. Do not clear incomplete rooms by deleting a whole key prefix.
-
-The initial offline apply keeps runtime stopped until interrupted rooms are resumed or rolled back and validation passes. Take a verified target backup before applying. Semantic bundle installation allocates target stream positions through the persistence spine: copying a temporary store's keys would collide with global stream counters and expose incorrect sync positions.
+Each room has one journal row in the store, with the evidence digest and the stream positions of its history; the report file is not used to decide anything. After an interruption, keep the server stopped and run the same command again. A completed room is a no-op even if it later changes on the target. An unfinished room that somebody else changed becomes a `conflict`. There is no per-room rollback or removal: take a backup with `spindle backup` before applying.
 
 ## Write scope and current-state precedence
 
@@ -80,16 +79,16 @@ Allow room logs/state nodes, original PDUs/auth-only custody, source rejection p
 
 Never replay users, tokens, devices, cross-signing/signatures, secret-storage/account data, key backups, pushers, global push rules, directory publication, or receipts. Room account data and receipts remain unchanged initially. Local media can be a separate additive operation: verified missing blobs only, hash/ownership checks on collisions, no replacement of live metadata. The cutover already imports local media, so inventory before proposing more writes.
 
-Frozen pending invites are historical evidence, not proof an invitation remains actionable days later. Initially retain their PDUs/stripped state in a recovery ledger; do not overwrite a target invite, decline, forget, or join. Restoring a live pending invitation needs an explicit freshness policy and meaningful tests. Departed-outlier rooms remain custody-only, without invented timeline or leave positions.
+Frozen pending invites are historical evidence, not proof an invitation remains actionable days later. `apply` installs none of them; their events stay in the private bundle. It does not overwrite a target invite, decline, forget, or join. Restoring a live pending invitation needs an explicit freshness policy and meaningful tests. Departed-outlier rooms remain custody-only, without invented timeline or leave positions.
 
 ## Existing rooms and later rejoin
 
-| Target condition | Initial recovery action |
+| Target condition | `apply` action |
 | --- | --- |
-| No room and no conflicting user-room activity | Install the validated archived room. |
-| Same completed bundle | Verify provenance and retained data; no replay. |
+| No room and no conflicting user-room activity | Install the archived room (`installed`). |
+| Already completed from the same evidence | No replay (`already_applied`). |
 | Existing room, including a post-cutover rejoin | Preserve target entirely; report `needs_coalescing`. |
-| Version/create/body/rejection conflict | Refuse mutation and retain diagnostics. |
+| Conflicting target data or earlier evidence | Do not install; report `conflict` with the reason. |
 
 A later coalescing implementation must preserve every existing target event ID, linear index/cursor, current head/forward tips, pending invite, latest membership, receipts, and forgotten choice. Its smallest supported shape is a verified **older prefix**: source and target have compatible room identity and overlapping events, and all missing accepted source events lie before the held target history. Allocate new backward indices and historical indexes through a dedicated history persistence path; do not call `append_seeded` at the live head. This preserves target current state. Import authentic old membership events at their real new history positions, without projecting an old leave over a newer join.
 
